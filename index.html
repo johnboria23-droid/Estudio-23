@@ -90,23 +90,26 @@ async function refreshProfile(){
 }
 window.refreshProfile=refreshProfile;
 document.getElementById('app').addEventListener('click',async e=>{
- if(e.target?.id!=='saveProfileBtn')return;
- if(!session?.user){const s=document.getElementById('profileStatus');if(s)s.textContent='Primero iniciá sesión desde Mi cuenta.';return}
- const b=e.target;b.disabled=true;b.textContent='Guardando…';
+ const b=e.target.closest?.('#saveProfileBtn');if(!b)return;
+ const s=document.getElementById('profileStatus');
+ if(!session?.user){if(s)s.textContent='Primero iniciá sesión desde Mi cuenta.';return}
+ b.disabled=true;b.textContent='Guardando…';if(s)s.textContent='Enviando cambios a la base de datos…';
  const display_name=document.getElementById('profileDisplayName').value.trim();
  const username=document.getElementById('profileUsername').value.trim().toLowerCase().replace(/[^a-z0-9._-]/g,'');
  const website=document.getElementById('profileWebsite').value.trim();
  const values={display_name,username,discipline:document.getElementById('profileDiscipline').value.trim(),bio:document.getElementById('profileBio').value.trim(),website:website||null,updated_at:new Date().toISOString()};
- const s=document.getElementById('profileStatus');
  try{
   if(!display_name||username.length<3)throw new Error('Completá nombre artístico y usuario (mínimo 3 caracteres).');
-  if(website&&!/^https?:\\/\\//i.test(website))throw new Error('La web debe comenzar con https:// o http://');
-  const {error}=await client.from('profiles').update(values).eq('id',session.user.id);
+  if(website&&!/^https?:\/\//i.test(website))throw new Error('La web debe comenzar con https:// o http://');
+  const {data,error}=await client.from('profiles').update(values).eq('id',session.user.id).select('username,display_name,bio,discipline,website').single();
   if(error)throw error;
-  document.getElementById('myProfileName').textContent=display_name;document.getElementById('myProfileBio').textContent=values.bio||'Tu espacio personal en ESTUDIO 23.';document.getElementById('myProfileUsername').textContent='@'+username;
-  if(s)s.textContent='¡Perfil guardado en ESTUDIO 23!';
- }catch(err){if(s)s.textContent=err.message}
- finally{b.disabled=false;b.textContent='Guardar perfil'}
+  document.getElementById('myProfileName').textContent=data.display_name||'Mi estudio.';
+  document.getElementById('myProfileBio').textContent=data.bio||'Tu espacio personal en ESTUDIO 23.';
+  document.getElementById('myProfileUsername').textContent='@'+data.username;
+  if(s)s.textContent='✓ ¡Perfil guardado correctamente en ESTUDIO 23!';
+  b.textContent='¡Guardado!';
+ }catch(err){if(s)s.textContent='No se pudo guardar: '+(err.message||'Error desconocido');b.textContent='Reintentar'}
+ finally{b.disabled=false;if(b.textContent==='Guardando…')b.textContent='Guardar perfil'}
 });
 const {data}=await client.auth.getSession();session=data.session;
 client.auth.onAuthStateChange((_event,next)=>{session=next;if(session?.user)ensureProfile(session.user);document.getElementById('accountButton').textContent=session?'Mi cuenta ✓':'Mi cuenta';if(layer.classList.contains('open'))paint()});
