@@ -57,13 +57,13 @@ async function submit(){
   if(mode==='signup'){
    const display_name=document.getElementById('authName').value.trim(),username=document.getElementById('authUsername').value.trim().toLowerCase().replace(/[^a-z0-9._-]/g,'');
    if(!display_name||username.length<3){status('Ingresá un nombre artístico y un usuario de al menos 3 caracteres.');return}
-   const {data,error}=await client.auth.signUp({email,password,options:{data:{display_name,username}}});if(error)throw error;
+   const {data,error}=await client.auth.signUp({email,password,options:{data:{display_name,username},emailRedirectTo:window.location.origin+window.location.pathname}});if(error)throw error;
    if(data.session){session=data.session;await ensureProfile(data.user);paint();status('¡Cuenta creada! Ya podés empezar.')}
    else status('Te enviamos un email para confirmar la cuenta. Abrí ese correo y luego iniciá sesión.');
   }else{
    const {data,error}=await client.auth.signInWithPassword({email,password});if(error)throw error;session=data.session;await ensureProfile(data.user);paint();status('¡Bienvenido a ESTUDIO 23!');
   }
- }catch(e){status(e.message||'No pudimos completar la operación.')}
+ }catch(e){status(e.message||'No pudimos completar la operación.');if(e.message?.toLowerCase().includes('email not confirmed')||e.code==='email_not_confirmed'){const wrap=document.getElementById('authStatus');wrap.innerHTML='Tu email todavía no está confirmado. <button class="btn ghost" id="resendConfirm">Reenviar correo de confirmación</button>';document.getElementById('resendConfirm').onclick=async()=>{const email=document.getElementById('authEmail').value.trim();const {error}=await client.auth.resend({type:'signup',email,options:{emailRedirectTo:window.location.origin+window.location.pathname}});status(error?error.message:'Te reenviamos el correo. Revisá también Spam.')}}}
  finally{const b=document.getElementById('authSubmit');if(b){b.disabled=false;b.textContent=mode==='login'?'Entrar':'Crear cuenta'}}
 }
 const {data}=await client.auth.getSession();session=data.session;
