@@ -159,4 +159,56 @@ const baseRender=window.render;window.render=function(){baseRender();if(page==='
 const {data}=await client.auth.getSession();session=data.session;
 client.auth.onAuthStateChange((_event,next)=>{session=next;if(session?.user)ensureProfile(session.user);document.getElementById('accountButton').textContent=session?'Mi cuenta ✓':'Mi cuenta';if(layer.classList.contains('open'))paint()});
 document.getElementById('accountButton').textContent=session?'Mi cuenta ✓':'Mi cuenta';
+
+let privatePeer=null,privateChannel=null,privateBusy=false;
+const privateEsc=v=>String(v||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+window.openPrivateConversation=async function(id){if(!session?.user){show();status('Iniciá sesión para enviar mensajes privados.');return}if(id===session.user.id)return;privatePeer=id;page='messages';document.querySelectorAll('[data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page==='messages'));await renderPrivateThread()};
+async function renderPrivateInbox(){
+ const host=document.getElementById('app');if(!session?.user){host.innerHTML='<div class="eyebrow">CONVERSACIONES PRIVADAS</div><h1 class="page-title">Mensajes.</h1><p class="sub">Iniciá sesión para ver y enviar mensajes privados.</p><button class="btn" onclick="document.getElementById(\'accountButton\').click()">Iniciar sesión</button>';return}
+ host.innerHTML='<div class="eyebrow">CONVERSACIONES PRIVADAS</div><h1 class="page-title">Mensajes.</h1><p class="sub">Tus conversaciones con artistas de ESTUDIO 23.</p><div class="panel" id="privateInbox"><div class="empty">Cargando conversaciones…</div></div>';
+ const {data:rows,error}=await client.from('messages').select('id,sender_id,recipient_id,body,created_at,read_at').or('sender_id.eq.'+session.user.id+',recipient_id.eq.'+session.user.id).order('created_at',{ascending:false}).limit(300);
+ const box=document.getElementById('privateInbox');if(!box)return;if(error){box.innerHTML='<div class="empty">No pudimos cargar los mensajes: '+privateEsc(error.message)+'</div>';return}
+ const peers=[...new Set((rows||[]).map(m=>m.sender_id===session.user.id?m.recipient_id:m.sender_id))];
+ if(!peers.length){box.innerHTML='<div class="empty">Todavía no tenés conversaciones. Visitá el estudio de un artista y tocá «Enviar mensaje».</div>';return}
+ const {data:people}=await client.from('profiles').select('id,username,display_name,avatar_url,discipline').in('id',peers);
+ const map=Object.fromEntries((people||[]).map(p=>[p.id,p]));
+ box.innerHTML=peers.map(id=>{const p=map[id]||{},last=rows.find(m=>m.sender_id===id||m.recipient_id===id),unread=rows.filter(m=>m.sender_id===id&&m.recipient_id===session.user.id&&!m.read_at).length;return '<button class="private-thread" onclick="window.openPrivateConversation(\''+id+'\')"><span class="private-avatar">'+(p.avatar_url?'<img src="'+privateEsc(p.avatar_url)+'">':privateEsc((p.display_name||p.username||'A').slice(0,1).toUpperCase()))+'</span><span class="private-person"><b>'+privateEsc(p.display_name||p.username||'Artista')+'</b><small>@'+privateEsc(p.username||'')+' · '+privateEsc(p.discipline||'CREADOR')+'</small><span>'+privateEsc(last?.body||'')+'</span></span>'+(unread?'<b class="private-unread">'+unread+'</b>':'')+'</button>'}).join('');
+}
+async function renderPrivateThread(){
+ const host=document.getElementById('app');if(!session?.user){await renderPrivateInbox();return}
+ if(!privatePeer){await renderPrivateInbox();return}
+ const peer=privatePeer;
+ const {data:person}=await client.from('profiles').select('id,username,display_name,avatar_url,discipline').eq('id',peer).maybeSingle();
+ host.innerHTML='<div class="eyebrow">MENSAJE PRIVADO</div><button class="chip" onclick="privatePeer=null;window.go(\'messages\')">← Todas las conversaciones</button><section class="panel private-chat"><header><b>'+privateEsc(person?.display_name||person?.username||'Artista')+'</b><small>@'+privateEsc(person?.username||'')+'</small></header><div id="privateHistory" class="private-history"><div class="empty">Cargando mensajes…</div></div><form class="private-compose" onsubmit="event.preventDefault();window.sendPrivateMessage()"><input id="privateMessageInput" maxlength="4000" placeholder="Escribí un mensaje…" autocomplete="off"><button class="btn" type="submit">Enviar</button></form><div id="privateStatus" class="authstatus"></div></section>';
+ await loadPrivateHistory(peer);
+ if(privateChannel)client.removeChannel(privateChannel);
+ privateChannel=client.channel('private-messages-'+session.user.id).on('postgres_changes',{event:'*',schema:'public',table:'messages'},payload=>{const m=payload.new||payload.old;if(m&&(m.sender_id===session.user.id||m.recipient_id===session.user.id))loadPrivateHistory(peer)}).subscribe();
+}
+async function loadPrivateHistory(peer){
+ if(!session?.user)return;
+ const uid=session.user.id;
+ const {data,error}=await client.from('messages').select('id,sender_id,recipient_id,body,created_at,read_at').or('and(sender_id.eq.'+uid+',recipient_id.eq.'+peer+'),and(sender_id.eq.'+peer+',recipient_id.eq.'+uid+')').order('created_at',{ascending:true}).limit(300);
+ const box=document.getElementById('privateHistory');if(!box)return;
+ if(error){box.innerHTML='<div class="empty">No pudimos cargar esta conversación: '+privateEsc(error.message)+'</div>';return}
+ box.innerHTML=(data||[]).map(m=>'<div class="private-bubble '+(m.sender_id===uid?'mine':'')+'">'+privateEsc(m.body)+'<small>'+new Date(m.created_at).toLocaleString('es-AR',{dateStyle:'short',timeStyle:'short'})+'</small></div>').join('')||'<div class="empty">Esta conversación está vacía. Escribí el primer mensaje.</div>';
+ box.scrollTop=box.scrollHeight;
+ const unread=(data||[]).filter(m=>m.recipient_id===uid&&!m.read_at).map(m=>m.id);
+ if(unread.length)await client.from('messages').update({read_at:new Date().toISOString()}).in('id',unread).eq('recipient_id',uid);
+}
+window.sendPrivateMessage=async function(){
+ if(privateBusy||!session?.user||!privatePeer)return;
+ const input=document.getElementById('privateMessageInput'),status=document.getElementById('privateStatus'),body=input?.value.trim();if(!body)return;
+ privateBusy=true;const b=document.querySelector('.private-compose button');if(b)b.disabled=true;
+ const {error}=await client.from('messages').insert({sender_id:session.user.id,recipient_id:privatePeer,body});
+ privateBusy=false;if(b)b.disabled=false;
+ if(error){if(status)status.textContent='No se pudo enviar: '+error.message;return}
+ input.value='';if(status)status.textContent='Mensaje enviado.';await loadPrivateHistory(privatePeer);
+};
+const originalGo=window.go;
+window.go=function(p){if(privateChannel){client.removeChannel(privateChannel);privateChannel=null}privatePeer=null;originalGo(p);if(p==='messages')renderPrivateInbox()};
+const originalOpenCloudArtist=window.openCloudArtist;
+window.openCloudArtist=async function(id){await originalOpenCloudArtist(id);if(page==='cloudArtist'&&session?.user&&id!==session.user.id){const h=document.querySelector('.cloud-studio-head');if(h&&!h.querySelector('.private-profile-cta'))h.insertAdjacentHTML('beforeend','<button class="btn private-profile-cta" onclick="window.openPrivateConversation(\''+id+'\')">Enviar mensaje privado ↗</button>')}};
+const privateCss='.private-thread{display:flex;align-items:center;gap:12px;width:100%;padding:13px 4px;border-bottom:1px solid #ddd2c2;text-align:left;background:transparent;color:inherit}.private-avatar{width:48px;height:48px;flex:0 0 48px;border-radius:50%;background:#242424;color:#e7c85c;display:grid;place-items:center;font-weight:800;overflow:hidden}.private-avatar img{width:100%;height:100%;object-fit:cover}.private-person{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}.private-person small,.private-person span{font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.private-unread{background:#e7c85c;color:#222;border-radius:50%;padding:4px 8px}.private-chat{padding:14px}.private-chat header{display:flex;flex-direction:column;gap:4px;padding-bottom:12px;border-bottom:1px solid #ddd2c2}.private-chat header small{font-size:11px;color:var(--muted)}.private-history{height:min(52vh,480px);overflow:auto;display:flex;flex-direction:column;gap:9px;padding:14px 0}.private-bubble{max-width:84%;align-self:flex-start;background:#e9e1d5;padding:10px 13px;border-radius:13px 13px 13px 3px;white-space:pre-wrap;overflow-wrap:anywhere}.private-bubble.mine{align-self:flex-end;background:#252525;color:#fffaf0;border-radius:13px 13px 3px 13px}.private-bubble small{display:block;font-size:9px;opacity:.65;margin-top:5px}.private-compose{display:flex;gap:8px}.private-compose input{min-width:0;flex:1;border:1px solid #cfc4b5;border-radius:10px;padding:12px;background:#fffaf0;color:#222}.private-compose button{flex:0 0 auto}';
+document.head.insertAdjacentHTML('beforeend','<style>'+privateCss+'</style>');
+
 </script></body></html>
